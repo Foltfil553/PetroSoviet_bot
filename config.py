@@ -29,14 +29,12 @@ def _bool(name: str, default: bool = True) -> bool:
     )
 
 
-# Видимость полей анкеты
 ASK_NAME: bool = _bool("ASK_NAME", True)
 ASK_AGE: bool = _bool("ASK_AGE", True)
 ASK_CITY: bool = _bool("ASK_CITY", True)
 ASK_LINKS: bool = _bool("ASK_LINKS", True)
 ASK_DESCRIPTION: bool = _bool("ASK_DESCRIPTION", True)
 
-# Уведомления
 NOTIFY_PHOTOGRAPHER_APPROVED: bool = _bool("NOTIFY_PHOTOGRAPHER_APPROVED", True)
 NOTIFY_PHOTOGRAPHER_REJECTED: bool = _bool("NOTIFY_PHOTOGRAPHER_REJECTED", True)
 NOTIFY_RESULTS: bool = _bool("NOTIFY_RESULTS", True)

@@ -21,8 +21,8 @@ from config import (
 )
 from utils import (
     delete_photographer_messages, esc, format_application_from_dict,
-    is_allowed_link, log_event, post_photographer_cancelled_notice,
-    send_application_to_photographer,
+    format_exception, is_allowed_link, log_event,
+    post_photographer_cancelled_notice, send_application_to_photographer,
 )
 
 router = Router(name="user")
@@ -30,19 +30,6 @@ logger = logging.getLogger(__name__)
 
 ACTIVE_STATUSES = ("pending_photographer", "approved", "voting")
 PHOTO_DEBOUNCE_SEC = 1.5
-
-
-# ─────────────── конфигурация шагов анкеты ───────────────
-
-FIELD_FLAGS = {
-    "name": ASK_NAME,
-    "age": ASK_AGE,
-    "city": ASK_CITY,
-    "links": ASK_LINKS,
-    "description": ASK_DESCRIPTION,
-}
-
-FIELD_ORDER = ["name", "age", "city", "links", "description"]
 
 
 class AppForm(StatesGroup):
@@ -54,6 +41,16 @@ class AppForm(StatesGroup):
     photo = State()
     preview = State()
 
+
+FIELD_FLAGS = {
+    "name": ASK_NAME,
+    "age": ASK_AGE,
+    "city": ASK_CITY,
+    "links": ASK_LINKS,
+    "description": ASK_DESCRIPTION,
+}
+
+FIELD_ORDER = ["name", "age", "city", "links", "description"]
 
 FIELD_STATE = {
     "name": AppForm.name,
@@ -75,7 +72,6 @@ FIELD_SKIP_KEYBOARD = {"age", "links"}
 
 
 def first_field() -> str | None:
-    """Первый включённый шаг или None, если все отключены."""
     for f in FIELD_ORDER:
         if FIELD_FLAGS[f]:
             return f
@@ -83,7 +79,6 @@ def first_field() -> str | None:
 
 
 def next_field(after: str) -> str | None:
-    """Следующий включённый шаг после `after` или None."""
     try:
         idx = FIELD_ORDER.index(after)
     except ValueError:
@@ -94,22 +89,24 @@ def next_field(after: str) -> str | None:
     return None
 
 
-async def _go_to_field(message: Message, state: FSMContext, field: str | None) -> None:
-    """Переключает FSM на указанный шаг (или сразу к фото, если None)."""
+async def _go_to_field(
+    state: FSMContext, target: Message, field: str | None, *, edit: bool = False,
+) -> None:
     if field is None:
-        await _go_to_photo(message, state)
+        await state.set_state(AppForm.photo)
+        if edit:
+            await target.edit_text(texts.ASK_PHOTO)
+        else:
+            await target.answer(texts.ASK_PHOTO)
         return
     await state.set_state(FIELD_STATE[field])
     kb_skip = kb.skip_keyboard() if field in FIELD_SKIP_KEYBOARD else None
-    await message.answer(FIELD_ASK[field], reply_markup=kb_skip)
+    text = FIELD_ASK[field]
+    if edit:
+        await target.edit_text(text, reply_markup=kb_skip)
+    else:
+        await target.answer(text, reply_markup=kb_skip)
 
-
-async def _go_to_photo(message: Message, state: FSMContext) -> None:
-    await state.set_state(AppForm.photo)
-    await message.answer(texts.ASK_PHOTO)
-
-
-# ─────────────── debounce для фото ───────────────
 
 _photo_locks: dict[int, asyncio.Lock] = {}
 
@@ -158,10 +155,10 @@ async def cb_new_app(cb: CallbackQuery, state: FSMContext) -> None:
         username=cb.from_user.username or "",
     )
     await cb.answer()
-    await _go_to_field(cb.message, state, first_field())
+    await _go_to_field(state, cb.message, first_field(), edit=True)
 
 
-# ─────────────── Шаг: имя ───────────────
+# ─────────────── Шаги ───────────────
 
 @router.message(StateFilter(AppForm.name), F.chat.type == ChatType.PRIVATE)
 async def step_name(message: Message, state: FSMContext) -> None:
@@ -170,16 +167,14 @@ async def step_name(message: Message, state: FSMContext) -> None:
         await message.answer(texts.BAD_NAME)
         return
     await state.update_data(name=t)
-    await _go_to_field(message, state, next_field("name"))
+    await _go_to_field(state, message, next_field("name"))
 
-
-# ─────────────── Шаг: возраст ───────────────
 
 @router.callback_query(StateFilter(AppForm.age), F.data == "skip")
 async def step_age_skip(cb: CallbackQuery, state: FSMContext) -> None:
     await state.update_data(age="")
     await cb.answer()
-    await _go_to_field(cb.message, state, next_field("age"))
+    await _go_to_field(state, cb.message, next_field("age"))
 
 
 @router.message(StateFilter(AppForm.age), F.chat.type == ChatType.PRIVATE)
@@ -193,10 +188,8 @@ async def step_age(message: Message, state: FSMContext) -> None:
         await message.answer(texts.BAD_AGE)
         return
     await state.update_data(age=str(age))
-    await _go_to_field(message, state, next_field("age"))
+    await _go_to_field(state, message, next_field("age"))
 
-
-# ─────────────── Шаг: город ───────────────
 
 @router.message(StateFilter(AppForm.city), F.chat.type == ChatType.PRIVATE)
 async def step_city(message: Message, state: FSMContext) -> None:
@@ -205,16 +198,14 @@ async def step_city(message: Message, state: FSMContext) -> None:
         await message.answer(texts.BAD_CITY)
         return
     await state.update_data(city=t)
-    await _go_to_field(message, state, next_field("city"))
+    await _go_to_field(state, message, next_field("city"))
 
-
-# ─────────────── Шаг: ссылки ───────────────
 
 @router.callback_query(StateFilter(AppForm.links), F.data == "skip")
 async def step_links_skip(cb: CallbackQuery, state: FSMContext) -> None:
     await state.update_data(links="")
     await cb.answer()
-    await _go_to_field(cb.message, state, next_field("links"))
+    await _go_to_field(state, cb.message, next_field("links"))
 
 
 @router.message(StateFilter(AppForm.links), F.chat.type == ChatType.PRIVATE)
@@ -224,10 +215,8 @@ async def step_links(message: Message, state: FSMContext) -> None:
         await message.answer("Слишком много ссылок. До 500 символов.")
         return
     await state.update_data(links=t)
-    await _go_to_field(message, state, next_field("links"))
+    await _go_to_field(state, message, next_field("links"))
 
-
-# ─────────────── Шаг: описание ───────────────
 
 @router.message(StateFilter(AppForm.description), F.chat.type == ChatType.PRIVATE)
 async def step_description(message: Message, state: FSMContext) -> None:
@@ -236,7 +225,7 @@ async def step_description(message: Message, state: FSMContext) -> None:
         await message.answer(texts.BAD_DESCRIPTION)
         return
     await state.update_data(description=t)
-    await _go_to_field(message, state, next_field("description"))
+    await _go_to_field(state, message, next_field("description"))
 
 
 # ─────────────── Предпросмотр ───────────────
@@ -271,6 +260,7 @@ async def step_photo_document(message: Message, state: FSMContext) -> None:
         files = list(data.get("photo_files") or [])
         if len(files) >= MAX_PHOTO_FILES:
             too_many = True
+            my_count = 0
         else:
             files.append({
                 "file_id": doc.file_id,
@@ -331,7 +321,6 @@ async def cb_send(cb: CallbackQuery, state: FSMContext) -> None:
         return
     data = await state.get_data()
 
-    # Проверяем только активные поля
     required = [f for f in ("name", "city") if FIELD_FLAGS[f]]
     for f in required:
         if not data.get(f):
@@ -375,7 +364,7 @@ async def cb_restart(cb: CallbackQuery, state: FSMContext) -> None:
         photo_files=[], photo_link=None,
     )
     await cb.answer()
-    await _go_to_field(cb.message, state, first_field())
+    await _go_to_field(state, cb.message, first_field(), edit=True)
 
 
 @router.callback_query(F.data == "app_change_photos")
@@ -443,13 +432,16 @@ async def cb_user_cancel(cb: CallbackQuery, bot: Bot) -> None:
 
     try:
         await cb.message.edit_text(texts.CANCEL_USER_OK.format(id=app_id))
-    except Exception:
+    except Exception as e:
+        logger.warning(f"edit cancel msg failed: {format_exception(e)}")
         try:
             await bot.send_message(
                 cb.from_user.id, texts.CANCEL_USER_OK.format(id=app_id),
             )
-        except Exception:
-            pass
+        except Exception as e2:
+            logger.warning(
+                f"send cancel fallback failed: {format_exception(e2)}"
+            )
 
     await log_event(
         bot,

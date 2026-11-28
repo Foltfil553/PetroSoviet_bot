@@ -21,7 +21,8 @@ from config import (
     MODERATORS_CHAT_ID, ORGANIZERS_CHAT_ID, PHOTOGRAPHER_CHAT_ID,
 )
 from utils import (
-    delete_photographer_messages, esc, finish_voting, log_event,
+    delete_photographer_messages, esc, finish_voting,
+    format_exception, log_event,
     notify_moderators_cancelled, notify_moderators_closed,
     post_photographer_cancelled_notice, send_results_to_organizers,
     split_text,
@@ -60,6 +61,8 @@ def _is_admin_private(message: Message) -> bool:
     )
 
 
+# ─────────────── Меню ───────────────
+
 @router.message(Command("admin"), F.chat.type == ChatType.PRIVATE)
 async def cmd_admin(message: Message) -> None:
     if not _is_admin_private(message):
@@ -72,9 +75,13 @@ async def cb_admin_main_menu(cb: CallbackQuery) -> None:
     if cb.from_user.id not in ADMIN_IDS:
         await cb.answer(texts.NO_RIGHTS, show_alert=True)
         return
-    await cb.message.edit_text(texts.ADMIN_MENU_PROMPT, reply_markup=kb.admin_main_menu())
+    await cb.message.edit_text(
+        texts.ADMIN_MENU_PROMPT, reply_markup=kb.admin_main_menu(),
+    )
     await cb.answer()
 
+
+# ─────────────── /ping ───────────────
 
 async def _ping_text(bot: Bot) -> str:
     lines = ["🏥 <b>Проверка</b>", ""]
@@ -89,7 +96,7 @@ async def _ping_text(bot: Bot) -> str:
             title = getattr(chat, "title", None) or str(cid)
             lines.append(f"✅ {name}: {title}")
         except Exception as e:
-            lines.append(f"❌ {name} ({cid}): {e}")
+            lines.append(f"❌ {name} ({cid}): {format_exception(e)}")
     accepting = await db.is_accepting_applications()
     lines.append(f"\nПриём заявок: {'✅ открыт' if accepting else '🔒 закрыт'}")
     return "\n".join(lines)
@@ -107,9 +114,13 @@ async def cb_admin_ping(cb: CallbackQuery, bot: Bot) -> None:
     if cb.from_user.id not in ADMIN_IDS:
         await cb.answer(texts.NO_RIGHTS, show_alert=True)
         return
-    await cb.message.edit_text(await _ping_text(bot), reply_markup=kb.admin_back_to_menu())
+    await cb.message.edit_text(
+        await _ping_text(bot), reply_markup=kb.admin_back_to_menu(),
+    )
     await cb.answer()
 
+
+# ─────────────── /stats ───────────────
 
 async def _stats_text() -> str:
     stats = await db.get_stats()
@@ -136,16 +147,21 @@ async def cb_admin_stats(cb: CallbackQuery) -> None:
     if cb.from_user.id not in ADMIN_IDS:
         await cb.answer(texts.NO_RIGHTS, show_alert=True)
         return
-    await cb.message.edit_text(await _stats_text(), reply_markup=kb.admin_back_to_menu())
+    await cb.message.edit_text(
+        await _stats_text(), reply_markup=kb.admin_back_to_menu(),
+    )
     await cb.answer()
 
+
+# ─────────────── /list ───────────────
 
 def _format_list(apps: list[dict]) -> str:
     lines = []
     for a in apps[:50]:
         lines.append(
-            f"#{a['id']} — {esc(a['name'])} [{a['user_id']}] — "
-            f"{esc(a['city'])} — {texts.STATUS_NAMES.get(a['status'], a['status'])}"
+            f"#{a['id']} — {esc(a['name'] or 'участник')} [{a['user_id']}] — "
+            f"{esc(a['city'] or '')} — "
+            f"{texts.STATUS_NAMES.get(a['status'], a['status'])}"
         )
     if len(apps) > 50:
         lines.append(f"...и ещё {len(apps) - 50}")
@@ -174,7 +190,9 @@ async def cb_admin_list_menu(cb: CallbackQuery) -> None:
     if cb.from_user.id not in ADMIN_IDS:
         await cb.answer(texts.NO_RIGHTS, show_alert=True)
         return
-    await cb.message.edit_text(texts.ADMIN_LIST_PROMPT, reply_markup=kb.admin_list_submenu())
+    await cb.message.edit_text(
+        texts.ADMIN_LIST_PROMPT, reply_markup=kb.admin_list_submenu(),
+    )
     await cb.answer()
 
 
@@ -197,6 +215,8 @@ async def cb_admin_list_status(cb: CallbackQuery) -> None:
     await cb.answer()
 
 
+# ─────────────── /export ───────────────
+
 def _build_csv(apps: list[dict], all_votes: list[dict]) -> bytes:
     by_app: dict[int, list[dict]] = {}
     for v in all_votes:
@@ -207,6 +227,7 @@ def _build_csv(apps: list[dict], all_votes: list[dict]) -> bytes:
     w.writerow([
         "id", "user_id", "username", "name", "age", "city", "links",
         "description", "photo_file_id", "photo_link", "photo_size", "photo_mime",
+        "photo_files_json",
         "status", "reject_reason", "final_result", "created_at", "updated_at",
         "votes_yes", "votes_no", "voters",
     ])
@@ -216,12 +237,15 @@ def _build_csv(apps: list[dict], all_votes: list[dict]) -> bytes:
         no = sum(1 for v in vs if v["vote"] == "no")
         voters = "; ".join(f"{v['moderator_name']}={v['vote']}" for v in vs)
         w.writerow([
-            a["id"], a["user_id"], a.get("username", ""), a["name"],
-            a.get("age", ""), a["city"], a.get("links", ""),
-            a.get("description", ""), a.get("photo_file_id", "") or "",
+            a["id"], a["user_id"], a.get("username", ""),
+            a.get("name") or "", a.get("age") or "",
+            a.get("city") or "", a.get("links") or "",
+            a.get("description") or "",
+            a.get("photo_file_id", "") or "",
             a.get("photo_link", "") or "",
             a.get("photo_size", "") or "",
             a.get("photo_mime", "") or "",
+            a.get("photo_files_json", "") or "",
             a["status"],
             a.get("reject_reason") or "", a.get("final_result") or "",
             a["created_at"], a["updated_at"],
@@ -234,10 +258,14 @@ async def _send_export(target) -> None:
     apps = await db.get_all_applications()
     votes = await db.get_all_votes()
     data = _build_csv(apps, votes)
-    await target.answer_document(
-        BufferedInputFile(data, filename="applications.csv"),
-        caption=f"Выгрузка: {len(apps)} заявок, {len(votes)} голосов.",
-    )
+    try:
+        await target.answer_document(
+            BufferedInputFile(data, filename="applications.csv"),
+            caption=f"Выгрузка: {len(apps)} заявок, {len(votes)} голосов.",
+        )
+    except Exception as e:
+        logger.error(f"export failed: {format_exception(e)}")
+        raise
 
 
 @router.message(Command("export"), F.chat.type == ChatType.PRIVATE)
@@ -256,6 +284,8 @@ async def cb_admin_export(cb: CallbackQuery) -> None:
     await cb.answer("CSV отправлен")
 
 
+# ─────────────── /finish <id> ───────────────
+
 @router.message(Command("finish"), F.chat.type == ChatType.PRIVATE)
 async def cmd_finish(message: Message, bot: Bot) -> None:
     if not _is_admin_private(message):
@@ -272,6 +302,8 @@ async def cmd_finish(message: Message, bot: Bot) -> None:
     await finish_voting(bot, app_id)
     await message.answer(texts.FINISH_DONE.format(id=app_id))
 
+
+# ─────────────── /broadcast ───────────────
 
 @router.message(Command("broadcast"), F.chat.type == ChatType.PRIVATE)
 async def cmd_broadcast(message: Message, state: FSMContext) -> None:
@@ -324,17 +356,31 @@ async def bcast_yes(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
 
     users = await db.get_all_user_ids()
     ok = fail = 0
+    fail_reasons: dict[str, int] = {}
     for uid in users:
         try:
             await bot.send_message(uid, text)
             ok += 1
-        except Exception:
+        except Exception as e:
             fail += 1
+            key = type(e).__name__
+            fail_reasons[key] = fail_reasons.get(key, 0) + 1
+            logger.warning(
+                f"broadcast to {uid} failed: {format_exception(e)}"
+            )
         await asyncio.sleep(0.05)
 
-    await cb.message.answer(texts.BROADCAST_DONE.format(ok=ok, fail=fail))
-    logger.info(f"broadcast done: ok={ok} fail={fail}")
+    summary = texts.BROADCAST_DONE.format(ok=ok, fail=fail)
+    if fail_reasons:
+        details = ", ".join(f"{k}={v}" for k, v in fail_reasons.items())
+        summary += f"\nПричины: {details}"
+    await cb.message.answer(summary)
+    logger.info(
+        f"broadcast done: ok={ok} fail={fail} reasons={fail_reasons}"
+    )
 
+
+# ─────────────── /reset ───────────────
 
 @router.message(Command("reset"), F.chat.type == ChatType.PRIVATE)
 async def cmd_reset(message: Message, state: FSMContext) -> None:
@@ -373,6 +419,8 @@ async def cb_reset_yes(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
         f"deleted apps={apps}, votes={votes}",
     )
 
+
+# ─────────────── /cancel ───────────────
 
 _CANCELLABLE = ("pending_photographer", "approved", "voting")
 
@@ -440,13 +488,17 @@ async def cb_admin_cancel_yes(cb: CallbackQuery, bot: Bot) -> None:
 
     app = await db.get_application(app_id)
     if not app:
-        await cb.answer(texts.CANCEL_ADMIN_NOT_FOUND.format(id=app_id), show_alert=True)
+        await cb.answer(
+            texts.CANCEL_ADMIN_NOT_FOUND.format(id=app_id), show_alert=True,
+        )
         return
 
     old_status = await db.cancel_application_atomic(app_id, allowed=_CANCELLABLE)
     if not old_status:
         await cb.answer(
-            texts.CANCEL_ADMIN_WRONG_STATUS.format(id=app_id, status=app["status"]),
+            texts.CANCEL_ADMIN_WRONG_STATUS.format(
+                id=app_id, status=app["status"],
+            ),
             show_alert=True,
         )
         return
@@ -471,10 +523,11 @@ async def cb_admin_cancel_yes(cb: CallbackQuery, bot: Bot) -> None:
             app["user_id"],
             texts.CANCEL_ADMIN_USER_NOTIFY.format(id=app_id, contact=contact),
         )
-    except Exception:
+    except Exception as e:
         await log_event(
             bot,
             f"#warning не смог уведомить user {app['user_id']} о cancel",
+            exc=e,
         )
 
     try:
@@ -499,6 +552,8 @@ async def cb_admin_cancel_no(cb: CallbackQuery) -> None:
     await cb.answer()
 
 
+# ─────────────── /close_applications / /open_applications ───────────────
+
 @router.message(Command("close_applications"), F.chat.type == ChatType.PRIVATE)
 async def cmd_close_applications(message: Message, state: FSMContext) -> None:
     if not _is_admin_private(message):
@@ -507,17 +562,23 @@ async def cmd_close_applications(message: Message, state: FSMContext) -> None:
         await message.answer(texts.CLOSE_APPS_ALREADY)
         return
     await state.set_state(CloseApps.confirm)
-    await message.answer(texts.CLOSE_APPS_ASK, reply_markup=kb.admin_close_apps_confirm())
+    await message.answer(
+        texts.CLOSE_APPS_ASK, reply_markup=kb.admin_close_apps_confirm(),
+    )
 
 
 @router.callback_query(F.data == "admin_close_apps_btn")
-async def cb_admin_close_apps_btn(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+async def cb_admin_close_apps_btn(
+    cb: CallbackQuery, state: FSMContext, bot: Bot,
+) -> None:
     if cb.from_user.id not in ADMIN_IDS:
         await cb.answer(texts.NO_RIGHTS, show_alert=True)
         return
     if not await db.is_accepting_applications():
         await db.set_accepting_applications(True)
-        await cb.message.edit_text(texts.OPEN_APPS_DONE, reply_markup=kb.admin_back_to_menu())
+        await cb.message.edit_text(
+            texts.OPEN_APPS_DONE, reply_markup=kb.admin_back_to_menu(),
+        )
         await cb.answer("Приём заявок открыт")
         await log_event(
             bot,
@@ -525,7 +586,9 @@ async def cb_admin_close_apps_btn(cb: CallbackQuery, state: FSMContext, bot: Bot
         )
         return
     await state.set_state(CloseApps.confirm)
-    await cb.message.edit_text(texts.CLOSE_APPS_ASK, reply_markup=kb.admin_close_apps_confirm())
+    await cb.message.edit_text(
+        texts.CLOSE_APPS_ASK, reply_markup=kb.admin_close_apps_confirm(),
+    )
     await cb.answer()
 
 
@@ -537,10 +600,14 @@ async def cb_close_apps_no(cb: CallbackQuery, state: FSMContext) -> None:
 
 
 @router.callback_query(CloseApps.confirm, F.data == "close_apps_yes")
-async def cb_close_apps_yes(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+async def cb_close_apps_yes(
+    cb: CallbackQuery, state: FSMContext, bot: Bot,
+) -> None:
     await state.clear()
     await db.set_accepting_applications(False)
-    await cb.message.edit_text(texts.CLOSE_APPS_DONE, reply_markup=kb.admin_back_to_menu())
+    await cb.message.edit_text(
+        texts.CLOSE_APPS_DONE, reply_markup=kb.admin_back_to_menu(),
+    )
     await cb.answer("Приём заявок закрыт")
     await log_event(
         bot,
@@ -564,6 +631,8 @@ async def cmd_open_applications(message: Message, bot: Bot) -> None:
     )
 
 
+# ─────────────── /close_voting ───────────────
+
 @router.message(Command("close_voting"), F.chat.type == ChatType.PRIVATE)
 async def cmd_close_voting(message: Message, state: FSMContext) -> None:
     if not _is_admin_private(message):
@@ -580,7 +649,9 @@ async def cmd_close_voting(message: Message, state: FSMContext) -> None:
 
 
 @router.callback_query(F.data == "admin_close_voting_btn")
-async def cb_admin_close_voting_btn(cb: CallbackQuery, state: FSMContext) -> None:
+async def cb_admin_close_voting_btn(
+    cb: CallbackQuery, state: FSMContext,
+) -> None:
     if cb.from_user.id not in ADMIN_IDS:
         await cb.answer(texts.NO_RIGHTS, show_alert=True)
         return
@@ -604,7 +675,9 @@ async def cb_close_voting_no(cb: CallbackQuery, state: FSMContext) -> None:
 
 
 @router.callback_query(CloseVoting.confirm, F.data == "close_voting_yes")
-async def cb_close_voting_yes(cb: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+async def cb_close_voting_yes(
+    cb: CallbackQuery, state: FSMContext, bot: Bot,
+) -> None:
     await state.clear()
     await cb.message.edit_text(texts.CLOSE_VOTING_IN_PROGRESS)
     await cb.answer()

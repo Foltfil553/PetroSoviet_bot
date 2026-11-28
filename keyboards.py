@@ -91,6 +91,12 @@ def admin_close_voting_confirm() -> InlineKeyboardMarkup:
     ])
 
 
+def photo_edit_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Готово (к предпросмотру)", callback_data="photo_done")],
+    ])
+
+
 def admin_main_menu() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [
@@ -127,8 +133,3 @@ def admin_back_to_menu() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="◀️ Назад", callback_data="admin_main_menu")],
     ])
-    
-def photo_edit_keyboard() -> InlineKeyboardMarkup:
-return InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text="✅ Готово (к предпросмотру)", callback_data="photo_done")],
-])

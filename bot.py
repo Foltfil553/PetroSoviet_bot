@@ -6,12 +6,11 @@ import logging
 from logging.handlers import RotatingFileHandler
 
 from aiogram import Bot, Dispatcher
-from aiogram.types import ErrorEvent
-from utils import format_exception, log_event
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import ErrorEvent
 
 from config import (
     ADMIN_LOG_CHAT_ID, BOT_TOKEN,
@@ -20,7 +19,7 @@ from config import (
 )
 from database import init_db
 from handlers import admin, moderators, photographer, user
-from utils import log_event
+from utils import format_exception, log_event
 
 logging.basicConfig(
     level=logging.INFO,
@@ -111,7 +110,6 @@ async def main() -> None:
                 f"{format_exception(inner)}"
             )
         return True
-
 
     await check_chats(bot)
     print("Бот запущен. Polling…")

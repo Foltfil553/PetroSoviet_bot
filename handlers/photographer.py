@@ -17,8 +17,9 @@ from config import (
     PHOTOGRAPHER_CHAT_ID, PHOTOGRAPHER_IDS,
 )
 from utils import (
-    delete_photographer_messages, esc, log_event,
-    notify_moderators_cancelled, send_application_to_moderators,
+    delete_photographer_messages, esc, format_exception,
+    log_event, notify_moderators_cancelled,
+    send_application_to_moderators,
 )
 
 router = Router(name="photographer")
@@ -61,10 +62,11 @@ async def cb_approve(cb: CallbackQuery, bot: Bot) -> None:
                 await bot.send_message(
                     app["user_id"], texts.APPROVED_USER.format(id=app_id),
                 )
-            except Exception:
+            except Exception as e:
                 await log_event(
                     bot,
                     f"#warning не смог уведомить user {app['user_id']}",
+                    exc=e,
                 )
         await log_event(
             bot,
@@ -78,7 +80,7 @@ async def cb_approve(cb: CallbackQuery, bot: Bot) -> None:
         await notify_moderators_cancelled(bot, app, by_whom="admin")
         await log_event(
             bot,
-            f"#error approve {app_id}: status changed during approve",
+            f"#error approve {app_id}: статус изменился во время approve",
         )
         return
 
@@ -91,17 +93,21 @@ async def cb_approve(cb: CallbackQuery, bot: Bot) -> None:
             message_id=app.get("photographer_msg_id"),
             reply_markup=kb.photographer_keyboard(app_id),
         )
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning(
+            f"edit keyboard fallback failed: {format_exception(e)}"
+        )
     try:
         await bot.send_message(
             PHOTOGRAPHER_CHAT_ID,
             texts.APPROVE_MOD_FAIL
             + f"\n\nЗаявка #{app_id} снова доступна для решения.",
         )
-    except Exception:
-        pass
-    await log_event(bot, f"#error approve {app_id}: mod send failed")
+    except Exception as e:
+        logger.warning(f"mod send fail notify: {format_exception(e)}")
+    await log_event(
+        bot, f"#error approve {app_id}: отправка модераторам не удалась",
+    )
 
 
 @router.callback_query(F.data.startswith("reject:"))
@@ -153,8 +159,8 @@ async def reject_reason(message: Message, state: FSMContext, bot: Bot) -> None:
         await message.reply(texts.ALREADY_PROCESSED)
         await log_event(
             bot,
-            f"#warning reject {app_id} by {esc(message.from_user.full_name)}: "
-            f"status already changed",
+            f"#warning reject {app_id}: статус уже сменился "
+            f"(by {esc(message.from_user.full_name)})",
         )
         return
 
@@ -166,10 +172,11 @@ async def reject_reason(message: Message, state: FSMContext, bot: Bot) -> None:
                 app["user_id"],
                 texts.REJECTED_USER.format(id=app_id, reason=esc(reason)),
             )
-        except Exception:
+        except Exception as e:
             await log_event(
                 bot,
                 f"#warning не смог уведомить user {app['user_id']} о reject",
+                exc=e,
             )
 
     await delete_photographer_messages(bot, app)
@@ -180,9 +187,14 @@ async def reject_reason(message: Message, state: FSMContext, bot: Bot) -> None:
         try:
             await bot.delete_message(PHOTOGRAPHER_CHAT_ID, mid)
         except TelegramBadRequest as e:
-            logger.warning(f"delete reject auxiliary {mid}: {e}")
+            logger.warning(
+                f"delete reject auxiliary {mid}: {format_exception(e)}"
+            )
         except Exception as e:
-            logger.warning(f"delete reject auxiliary {mid} unexpected: {e}")
+            logger.warning(
+                f"delete reject auxiliary {mid} unexpected: "
+                f"{format_exception(e)}"
+            )
 
     await message.answer(texts.REJECT_DONE)
     await log_event(

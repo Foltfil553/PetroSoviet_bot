@@ -1,7 +1,6 @@
 """Слой хранения на SQLite через aiosqlite."""
 from __future__ import annotations
 from datetime import datetime, timezone
-
 import json
 
 import aiosqlite
@@ -24,14 +23,15 @@ async def init_db() -> None:
                 age TEXT,
                 city TEXT NOT NULL,
                 links TEXT,
-                title TEXT,
                 description TEXT,
                 photo_file_id TEXT,
                 photo_link TEXT,
                 photo_size INTEGER,
                 photo_mime TEXT,
+                photo_files_json TEXT,
                 photographer_msg_id INTEGER,
                 photographer_anketa_msg_id INTEGER,
+                photographer_msg_ids_json TEXT,
                 moderators_msg_id INTEGER,
                 status TEXT NOT NULL DEFAULT 'pending_photographer',
                 reject_reason TEXT,
@@ -120,9 +120,12 @@ async def create_application(data: dict) -> int:
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                        'pending_photographer', ?, ?)""",
             (
-                data["user_id"], data.get("username", ""), data["name"],
-                data.get("age", ""), data["city"], data.get("links", ""),
-                data.get("description", ""),
+                data["user_id"], data.get("username", ""),
+                data.get("name") or "",
+                data.get("age") or "",
+                data.get("city") or "",
+                data.get("links") or "",
+                data.get("description") or "",
                 photo_file_id, data.get("photo_link"),
                 photo_size, photo_mime,
                 photo_files_json,
@@ -217,13 +220,12 @@ async def cancel_application_atomic(
         return old_status if cur.rowcount > 0 else None
 
 
-async def set_photographer_msg_ids(app_id: int, ids: list[int]) -> None:
-    """Сохраняет список всех message_id в чате фотографа для удаления."""
+async def set_photographer_msg_id(app_id: int, msg_id: int) -> None:
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
-            "UPDATE applications SET photographer_msg_ids_json = ?, "
-            "updated_at = ? WHERE id = ?",
-            (json.dumps(ids), _now(), app_id),
+            "UPDATE applications SET photographer_msg_id = ?, updated_at = ? "
+            "WHERE id = ?",
+            (msg_id, _now(), app_id),
         )
         await db.commit()
 
@@ -234,6 +236,16 @@ async def set_photographer_anketa_msg_id(app_id: int, msg_id: int) -> None:
             "UPDATE applications SET photographer_anketa_msg_id = ?, "
             "updated_at = ? WHERE id = ?",
             (msg_id, _now(), app_id),
+        )
+        await db.commit()
+
+
+async def set_photographer_msg_ids(app_id: int, ids: list[int]) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE applications SET photographer_msg_ids_json = ?, "
+            "updated_at = ? WHERE id = ?",
+            (json.dumps(ids), _now(), app_id),
         )
         await db.commit()
 

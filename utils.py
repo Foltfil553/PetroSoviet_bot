@@ -21,60 +21,10 @@ import texts
 logger = logging.getLogger(__name__)
 
 
+# ─────────────── базовые хелперы ───────────────
+
 def esc(s) -> str:
     return html.escape(str(s or ""))
-    
-def format_exception(e: BaseException | None) -> str:
-    """Возвращает строку с типом исключения, кодом и причиной.
-
-    Пример: TelegramBadRequest[400]: message is too long
-    Пример: TelegramRetryAfter[429]: retry_after=15s
-    Пример: TelegramForbiddenError[403]: bot was blocked by the user
-    """
-    if e is None:
-        return "unknown"
-
-    parts: list[str] = [type(e).__name__]
-
-    try:
-        from aiogram.exceptions import (
-            TelegramAPIError,
-            TelegramBadRequest,
-            TelegramConflictError,
-            TelegramForbiddenError,
-            TelegramNetworkError,
-            TelegramRetryAfter,
-            TelegramServerError,
-            TelegramUnauthorizedError,
-        )
-
-        if isinstance(e, TelegramRetryAfter):
-            parts.append(f"[429 retry_after={e.retry_after}s]")
-        elif isinstance(e, TelegramForbiddenError):
-            parts.append("[403 forbidden]")
-        elif isinstance(e, TelegramUnauthorizedError):
-            parts.append("[401 unauthorized]")
-        elif isinstance(e, TelegramConflictError):
-            parts.append("[409 conflict]")
-        elif isinstance(e, TelegramServerError):
-            parts.append(f"[500 server]")
-        elif isinstance(e, TelegramBadRequest):
-            code = getattr(e, "code", None) or 400
-            parts.append(f"[{code} bad_request]")
-        elif isinstance(e, TelegramAPIError):
-            code = getattr(e, "code", None)
-            parts.append(f"[{code}]" if code else "[api]")
-        elif isinstance(e, TelegramNetworkError):
-            parts.append("[network]")
-    except ImportError:
-        pass
-
-    # .message у BotAPIError — более информативно, чем str(e)
-    msg = getattr(e, "message", None) or str(e)
-    if msg:
-        parts.append(str(msg))
-
-    return " ".join(parts[:2]) + (": " + parts[2] if len(parts) > 2 else "")
 
 
 def split_text(text: str, max_len: int = 4000) -> list[str]:
@@ -88,6 +38,47 @@ def split_text(text: str, max_len: int = 4000) -> list[str]:
     if text:
         parts.append(text)
     return parts
+
+
+def format_exception(e: BaseException | None) -> str:
+    """Тип исключения + код + человекочитаемая причина."""
+    if e is None:
+        return "unknown"
+
+    type_name = type(e).__name__
+    tags: list[str] = []
+
+    try:
+        from aiogram.exceptions import (
+            TelegramAPIError, TelegramBadRequest, TelegramConflictError,
+            TelegramForbiddenError, TelegramNetworkError,
+            TelegramRetryAfter, TelegramServerError, TelegramUnauthorizedError,
+        )
+
+        if isinstance(e, TelegramRetryAfter):
+            tags.append(f"429 retry_after={e.retry_after}s")
+        elif isinstance(e, TelegramForbiddenError):
+            tags.append("403 forbidden")
+        elif isinstance(e, TelegramUnauthorizedError):
+            tags.append("401 unauthorized")
+        elif isinstance(e, TelegramConflictError):
+            tags.append("409 conflict")
+        elif isinstance(e, TelegramServerError):
+            tags.append("500 server")
+        elif isinstance(e, TelegramBadRequest):
+            code = getattr(e, "code", None) or 400
+            tags.append(f"{code} bad_request")
+        elif isinstance(e, TelegramAPIError):
+            code = getattr(e, "code", None)
+            tags.append(str(code) if code else "api")
+        elif isinstance(e, TelegramNetworkError):
+            tags.append("network")
+    except ImportError:
+        pass
+
+    msg = getattr(e, "message", None) or str(e)
+    tag_str = f" [{' '.join(tags)}]" if tags else ""
+    return f"{type_name}{tag_str}: {msg}" if msg else f"{type_name}{tag_str}"
 
 
 def _human_size(n: int | None) -> str:
@@ -106,12 +97,9 @@ def _user_tag(app: dict) -> str:
     uid = app["user_id"]
     return f'<a href="tg://user?id={uid}">{name}</a> [{uid}]'
 
-def get_photo_files(app: dict) -> list[dict]:
-    """Возвращает список файлов заявки.
 
-    Читает photo_files_json, при отсутствии (старые БД) — фоллбэк на
-    одиночный photo_file_id.
-    """
+def get_photo_files(app: dict) -> list[dict]:
+    """Список файлов заявки. Фоллбэк — одиночный photo_file_id."""
     raw = app.get("photo_files_json")
     if raw:
         try:
@@ -128,6 +116,37 @@ def get_photo_files(app: dict) -> list[dict]:
             "name": "",
         }]
     return []
+
+
+async def log_event(
+    bot: Bot, text: str, exc: BaseException | None = None,
+) -> None:
+    if exc is not None:
+        text = f"{text}\n<code>{esc(format_exception(exc))}</code>"
+    try:
+        await bot.send_message(ADMIN_LOG_CHAT_ID, text)
+    except Exception as e:
+        logger.error(
+            f"Не удалось отправить событие в чат логов: "
+            f"{format_exception(e)} | исходное: {text}"
+        )
+
+
+def is_allowed_link(url: str, allowed: list[str] | None = None) -> bool:
+    allowed = ALLOWED_LINK_DOMAINS if allowed is None else allowed
+    if not allowed:
+        return False
+    try:
+        p = urlparse(url.strip())
+        if p.scheme not in ("http", "https"):
+            return False
+        host = (p.hostname or "").lower()
+        return any(host == d or host.endswith("." + d) for d in allowed)
+    except Exception:
+        return False
+
+
+# ─────────────── форматирование ───────────────
 
 def _build_photographer_caption(app: dict) -> str:
     files = get_photo_files(app)
@@ -158,35 +177,6 @@ def _build_photographer_caption(app: dict) -> str:
     else:
         lines.append("📷 без фото")
     return "\n".join(lines)
-
-
-async def log_event(
-    bot: Bot, text: str, exc: BaseException | None = None,
-) -> None:
-    if exc is not None:
-        text = f"{text}\n<code>{esc(format_exception(exc))}</code>"
-    try:
-        await bot.send_message(ADMIN_LOG_CHAT_ID, text)
-    except Exception as e:
-        # Тут уже не до #error в чат — только в файл
-        logger.error(
-            f"Не удалось отправить событие в чат логов: "
-            f"{format_exception(e)} | исходное: {text}"
-        )
-
-
-def is_allowed_link(url: str, allowed: list[str] | None = None) -> bool:
-    allowed = ALLOWED_LINK_DOMAINS if allowed is None else allowed
-    if not allowed:
-        return False
-    try:
-        p = urlparse(url.strip())
-        if p.scheme not in ("http", "https"):
-            return False
-        host = (p.hostname or "").lower()
-        return any(host == d or host.endswith("." + d) for d in allowed)
-    except Exception:
-        return False
 
 
 def format_application(app: dict) -> str:
@@ -273,6 +263,7 @@ def _format_application_short(app: dict, max_desc: int = 500) -> str:
         lines.append(f'📷 <a href="{esc(app["photo_link"])}">Ссылка на фото</a>')
     return "\n".join(lines)
 
+
 def format_application_from_dict(d: dict) -> str:
     lines = []
     if d.get("name"):
@@ -311,6 +302,7 @@ def format_application_from_dict(d: dict) -> str:
         lines.append(f"📷 Ссылка на фото: {esc(d.get('photo_link'))}")
     return "\n".join(lines)
 
+
 def format_vote_panel(app: dict, votes: list[dict]) -> str:
     yes = [v for v in votes if v["vote"] == "yes"]
     no = [v for v in votes if v["vote"] == "no"]
@@ -343,6 +335,8 @@ def format_moderators_message(
     return combined[: max_len - 1] + "…"
 
 
+# ─────────────── отправка фотографу ───────────────
+
 async def send_application_to_photographer(bot: Bot, app: dict) -> int | None:
     files = get_photo_files(app)
     caption = _build_photographer_caption(app)
@@ -371,19 +365,24 @@ async def send_application_to_photographer(bot: Bot, app: dict) -> int | None:
                         )
                     sent_ids.append(msg.message_id)
                 except TelegramAPIError as e:
-                    logger.warning(f"send file {i + 1} failed: {format_exception(e)}")
+                    logger.warning(
+                        f"send file {i + 1} to photographer failed "
+                        f"#{app['id']}: {format_exception(e)}"
+                    )
                     try:
                         fallback = await bot.send_message(
                             PHOTOGRAPHER_CHAT_ID,
-                            f"⚠️ Не удалось приложить файл {i + 1} "
-                            f"(file_id недействителен)",
+                            f"⚠️ Не удалось приложить файл {i + 1}",
                             reply_markup=markup if i == 0 else None,
                         )
                         if i == 0:
                             main_msg_id = fallback.message_id
                         sent_ids.append(fallback.message_id)
-                    except Exception:
-                        logger.exception("fallback send to photographer failed")
+                    except Exception as e2:
+                        logger.error(
+                            f"photographer fallback {i + 1} failed: "
+                            f"{format_exception(e2)}"
+                        )
         else:
             msg = await bot.send_message(
                 PHOTOGRAPHER_CHAT_ID, caption, reply_markup=markup,
@@ -393,8 +392,7 @@ async def send_application_to_photographer(bot: Bot, app: dict) -> int | None:
     except Exception as e:
         logger.exception("send to photographer failed")
         await log_event(
-            bot,
-            f"#error send_application_to_photographer {app['id']}: {format_exception(e)}",
+            bot, f"#error send_application_to_photographer {app['id']}", exc=e,
         )
         return None
 
@@ -405,6 +403,8 @@ async def send_application_to_photographer(bot: Bot, app: dict) -> int | None:
         return main_msg_id
     return None
 
+
+# ─────────────── отправка модераторам ───────────────
 
 async def send_application_to_moderators(bot: Bot, app: dict) -> int | None:
     files = get_photo_files(app)
@@ -419,7 +419,11 @@ async def send_application_to_moderators(bot: Bot, app: dict) -> int | None:
                     MODERATORS_CHAT_ID, files[0]["file_id"],
                     caption=text, reply_markup=markup,
                 )
-            except TelegramAPIError:
+            except TelegramAPIError as e:
+                logger.warning(
+                    f"send_photo to mods failed #{app['id']}: "
+                    f"{format_exception(e)}"
+                )
                 msg = await bot.send_document(
                     MODERATORS_CHAT_ID, files[0]["file_id"],
                     caption=text, reply_markup=markup,
@@ -428,12 +432,13 @@ async def send_application_to_moderators(bot: Bot, app: dict) -> int | None:
                 try:
                     await bot.send_document(
                         MODERATORS_CHAT_ID, f["file_id"],
-                        caption=(
-                            f"Заявка #{app['id']} — файл {i} из {len(files)}"
-                        ),
+                        caption=f"Заявка #{app['id']} — файл {i} из {len(files)}",
                     )
                 except Exception as e:
-                    logger.warning(f"send extra moderator file {i} failed: {format_exception(e)}")
+                    logger.warning(
+                        f"send extra moderator file {i} failed "
+                        f"#{app['id']}: {format_exception(e)}"
+                    )
         else:
             msg = await bot.send_message(
                 MODERATORS_CHAT_ID, text, reply_markup=markup,
@@ -441,8 +446,7 @@ async def send_application_to_moderators(bot: Bot, app: dict) -> int | None:
     except Exception as e:
         logger.exception("send to moderators failed")
         await log_event(
-            bot,
-            f"#error send_application_to_moderators {app['id']}: {format_exception(e)}",
+            bot, f"#error send_application_to_moderators {app['id']}", exc=e,
         )
         return None
 
@@ -451,6 +455,8 @@ async def send_application_to_moderators(bot: Bot, app: dict) -> int | None:
         return msg.message_id
     return None
 
+
+# ─────────────── редактирование сообщений модераторов ───────────────
 
 async def _edit_moderators_message(
     bot: Bot, app: dict, text: str, markup,
@@ -471,7 +477,9 @@ async def _edit_moderators_message(
             if "message is not modified" in err:
                 return
             if "there is no caption" not in err:
-                logger.warning(f"edit_caption failed: {format_exception(e)}")
+                logger.warning(
+                    f"edit_caption #{app['id']} failed: {format_exception(e)}"
+                )
 
     try:
         await bot.edit_message_text(
@@ -480,7 +488,9 @@ async def _edit_moderators_message(
         )
     except TelegramBadRequest as e:
         if "message is not modified" not in str(e):
-            logger.warning(f"edit_message failed: {format_exception(e)}")
+            logger.warning(
+                f"edit_message #{app['id']} failed: {format_exception(e)}"
+            )
 
 
 async def refresh_vote_panel(bot: Bot, app_id: int) -> None:
@@ -511,6 +521,8 @@ async def notify_moderators_closed(bot: Bot, app: dict) -> None:
     )
 
 
+# ─────────────── удаление сообщений фотографа ───────────────
+
 async def delete_photographer_messages(bot: Bot, app: dict) -> None:
     ids: set[int] = set()
 
@@ -531,9 +543,14 @@ async def delete_photographer_messages(bot: Bot, app: dict) -> None:
         try:
             await bot.delete_message(PHOTOGRAPHER_CHAT_ID, msg_id)
         except TelegramBadRequest as e:
-            logger.warning(f"delete photographer msg={msg_id}: {format_exception(e)}")
+            logger.warning(
+                f"delete photographer msg={msg_id}: {format_exception(e)}"
+            )
         except Exception as e:
-            logger.warning(f"delete photographer msg={msg_id} unexpected: {format_exception(e)}")
+            logger.warning(
+                f"delete photographer msg={msg_id} unexpected: "
+                f"{format_exception(e)}"
+            )
 
 
 async def post_photographer_cancelled_notice(bot: Bot, app: dict) -> None:
@@ -541,12 +558,16 @@ async def post_photographer_cancelled_notice(bot: Bot, app: dict) -> None:
         await bot.send_message(
             PHOTOGRAPHER_CHAT_ID,
             texts.CANCEL_PHOTOGRAPHER_NOTICE.format(
-                id=app["id"], name=esc(app["name"]),
+                id=app["id"], name=esc(app["name"] or "участник"),
             ),
         )
     except Exception as e:
-        logger.warning(f"photographer cancel notice failed: {format_exception(e)}")
+        logger.warning(
+            f"photographer cancel notice failed: {format_exception(e)}"
+        )
 
+
+# ─────────────── финализация одной заявки ───────────────
 
 async def finish_voting(bot: Bot, app_id: int) -> None:
     app = await db.get_application(app_id)
@@ -593,7 +614,7 @@ async def finish_voting(bot: Bot, app_id: int) -> None:
                 app["user_id"],
                 texts.RESULT_USER.format(id=app_id, text=verdict),
             )
-        except Exception:
+        except Exception as e:
             await log_event(
                 bot,
                 f"#warning не смог уведомить user {app['user_id']}",
@@ -601,13 +622,17 @@ async def finish_voting(bot: Bot, app_id: int) -> None:
             )
 
 
+# ─────────────── итоги в чат организаторов ───────────────
+
 def _build_organizer_item(place: int, r: dict) -> str:
     app = r["app"]
-    body_lines = [
-        f"👤 {esc(app['name'])}"
-        + (f", {esc(app['age'])} лет" if app.get("age") else ""),
-        f"🏙 {esc(app['city'])}",
-    ]
+    body_lines = []
+    name_line = f"👤 {esc(app['name'] or 'участник')}"
+    if app.get("age"):
+        name_line += f", {esc(app['age'])} лет"
+    body_lines.append(name_line)
+    if app.get("city"):
+        body_lines.append(f"🏙 {esc(app['city'])}")
     if app.get("links"):
         links = esc(app["links"])
         if len(links) > 200:
@@ -656,33 +681,54 @@ async def send_results_to_organizers(bot: Bot, results: list[dict]) -> bool:
             texts.ORGANIZERS_HEADER.format(count=len(results)),
         )
     except Exception as e:
-        logger.error(f"send organizers header failed: {format_exception(e)}")
-        await log_event(bot, f"#error organizers_header: {e}" format_exception(e))
+        logger.error(
+            f"send organizers header failed: {format_exception(e)}"
+        )
+        await log_event(bot, "#error organizers_header", exc=e)
 
     for place, r in enumerate(results, 1):
         app = r["app"]
         text = _build_organizer_item(place, r)
+        files = get_photo_files(app)
 
         try:
-            if app.get("photo_file_id"):
+            if files:
                 caption = text
                 if len(caption) > 1000:
                     caption = caption[:997] + "…"
                 try:
                     await bot.send_photo(
-                        ORGANIZERS_CHAT_ID, app["photo_file_id"],
+                        ORGANIZERS_CHAT_ID, files[0]["file_id"],
                         caption=caption,
                     )
                 except TelegramAPIError:
                     await bot.send_document(
-                        ORGANIZERS_CHAT_ID, app["photo_file_id"],
+                        ORGANIZERS_CHAT_ID, files[0]["file_id"],
                         caption=caption,
                     )
+                for i, f in enumerate(files[1:], 2):
+                    try:
+                        await bot.send_document(
+                            ORGANIZERS_CHAT_ID, f["file_id"],
+                            caption=(
+                                f"Заявка #{app['id']} — файл {i} из {len(files)}"
+                            ),
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            f"send organizer extra file {i} "
+                            f"#{app['id']}: {format_exception(e)}"
+                        )
             else:
                 for chunk in split_text(text, 4000):
                     await bot.send_message(ORGANIZERS_CHAT_ID, chunk)
         except Exception as e:
-            logger.error(f"send organizer item #{app['id']} failed: {format_exception(e)}")
-            await log_event(bot, f"#error organizer_item {app['id']}: {e}", format_exception(e))
+            logger.error(
+                f"send organizer item #{app['id']} failed: "
+                f"{format_exception(e)}"
+            )
+            await log_event(
+                bot, f"#error organizer_item {app['id']}", exc=e,
+            )
 
     return True
